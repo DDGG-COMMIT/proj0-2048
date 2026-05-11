@@ -95,51 +95,78 @@ public class Model extends Observable {
     }
 
     /** Tilt the board toward SIDE. Return true iff this changes the board.
-     *
-     * 1. If two Tile objects are adjacent in the direction of motion and have
-     *    the same value, they are merged into one Tile of twice the original
-     *    value and that new value is added to the score instance variable
-     * 2. A tile that is the result of a merge will not merge again on that
-     *    tilt. So each move, every tile will only ever be part of at most one
-     *    merge (perhaps zero).
-     * 3. When three adjacent tiles in the direction of motion have the same
-     *    value, then the leading two tiles in the direction of motion merge,
-     *    and the trailing tile does not.
+     * 
+     * 核心设计思路：
+     * 利用 Board 类的视角系统（Viewing Perspective）将所有方向的倾斜统一处理。
+     * 通过 setViewingPerspective(side) 将指定方向转换为"向北"的逻辑视角，
+     * 然后统一处理所有列的方块移动和合并，最后恢复为 NORTH 视角。
+     * 
+     * 实现原理：
+     * 1. 设置视角：调用 board.setViewingPerspective(side) 将物理方向转换为逻辑向北
+     * 2. 逐列处理：从下往上遍历每一列的方块
+     * 3. 移动逻辑：每个方块尝试向"上方"移动，遇到以下情况停止：
+     *    - 到达边界：将方块移动到最顶端位置
+     *    - 遇到相同值且未合并的方块：合并两个方块，更新分数
+     *    - 遇到不同值的方块：停止移动（若有空位则移动到空位）
+     * 4. 合并保护：使用 merged 二维数组标记已合并的位置，防止二次合并
+     * 5. 恢复视角：重置为 NORTH 视角，检查游戏结束状态
+     * 
+     * 关键特性：
+     * - 支持 Tile.next() 链：使用 board.move() 方法保留移动轨迹，为 GUI 动画提供支持
+     * - 单次合并保证：每个方块在一次倾斜中最多参与一次合并
+     * - 效率优化：O(n²) 时间复杂度，n 为棋盘大小
+     * 
+     * 规则说明：
+     * 1. 两个相邻且值相同的方块合并为一个值翻倍的方块，分数增加合并后的值
+     * 2. 合并后的方块在本次倾斜中不会再次合并
+     * 3. 三个相邻且值相同的方块，前两个合并，第三个保持不变
+     * 
+     * @param side 倾斜方向（NORTH/SOUTH/EAST/WEST）
+     * @return 若棋盘发生变化返回 true，否则返回 false
      * */
     public boolean tilt(Side side) {
         boolean changed = false;
         board.setViewingPerspective(side);
         
-        int[][] newBoard = new int[board.size()][board.size()];
+        boolean[][] merged = new boolean[board.size()][board.size()];
         
         for (int col = 0; col < board.size(); col++) {
-            IntList tileValues = new IntList();
-            for (int row = board.size() - 1; row >= 0; row--) {
+            for (int row = board.size() - 2; row >= 0; row--) {
                 Tile t = board.tile(col, row);
-                if (t != null) {
-                    tileValues.add(t.value());
+                if (t == null) {
+                    continue;
                 }
-            }
-            
-            IntList merged = mergeTiles(tileValues);
-            
-            for (int i = 0; i < merged.size(); i++) {
-                int row = board.size() - 1 - i;
-                newBoard[col][row] = merged.get(i);
+                
+                int nextRow = row + 1;
+                while (nextRow < board.size()) {
+                    Tile nextTile = board.tile(col, nextRow);
+                    if (nextTile == null) {
+                        if (nextRow == board.size() - 1) {
+                            board.move(col, nextRow, t);
+                            changed = true;
+                            break;
+                        }
+                        nextRow++;
+                    } else if (nextTile.value() == t.value() && !merged[col][nextRow]) {
+                        boolean wasMerged = board.move(col, nextRow, t);
+                        if (wasMerged) {
+                            score += t.value() * 2;
+                            merged[col][nextRow] = true;
+                        }
+                        changed = true;
+                        break;
+                    } else {
+                        if (nextRow > row + 1) {
+                            board.move(col, nextRow - 1, t);
+                            changed = true;
+                        }
+                        break;
+                    }
+                }
             }
         }
         
-        board.clear();
-        
-        for (int col = 0; col < board.size(); col++) {
-            for (int row = 0; row < board.size(); row++) {
-                if (newBoard[col][row] != 0) {
-                    board.addTile(Tile.create(newBoard[col][row], col, row));
-                    changed = true;
-                }
-            }
-        }
-        
+        board.setViewingPerspective(Side.NORTH);
         checkGameOver();
         if (changed) {
             setChanged();
@@ -147,23 +174,6 @@ public class Model extends Observable {
         return changed;
     }
     
-    private IntList mergeTiles(IntList list) {
-        IntList result = new IntList();
-        int i = 0;
-        while (i < list.size()) {
-            if (i + 1 < list.size() && list.get(i) == list.get(i + 1)) {
-                int merged = list.get(i) * 2;
-                result.add(merged);
-                score += merged;
-                i += 2;
-            } else {
-                result.add(list.get(i));
-                i++;
-            }
-        }
-        return result;
-    }
-
     /** Checks if the game is over and sets the gameOver variable
      *  appropriately.
      */
